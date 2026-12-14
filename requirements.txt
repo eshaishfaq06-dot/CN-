@@ -1,0 +1,4 @@
+# Runtime servers and loadgen use Python 3.10+ standard library only.
+# Test dependencies:
+pytest>=9.0
+pytest-asyncio>=1.0
