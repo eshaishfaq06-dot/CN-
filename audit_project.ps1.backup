@@ -1,0 +1,419 @@
+$ErrorActionPreference = "Continue"
+
+$Project = [System.IO.Path]::GetFullPath($PSScriptRoot)
+$Python = Join-Path $Project ".venv\Scripts\python.exe"
+$Zip = Join-Path (Split-Path $Project -Parent) "Online_Exam_Server_Final_NoDB_v4.zip"
+$ReportDir = Join-Path $Project "audit"
+$Report = Join-Path $ReportDir "audit_report.txt"
+$Latest52Screenshot = "F11_Screenshots/Full_Test_Suite_52_Passed_December_13.PNG"
+$PreviousDontWriteBytecode = $env:PYTHONDONTWRITEBYTECODE
+$env:PYTHONDONTWRITEBYTECODE = "1"
+
+New-Item -ItemType Directory -Force -Path $ReportDir | Out-Null
+$script:AuditResults = New-Object System.Collections.Generic.List[object]
+
+function Add-Result {
+    param(
+        [ValidateSet("PASS", "FAIL", "NOT VERIFIED")]
+        [string]$Status,
+        [string]$Name,
+        [string]$Detail
+    )
+
+    [void]$script:AuditResults.Add([pscustomobject]@{
+        Status = $Status
+        Name = $Name
+        Detail = $Detail
+    })
+    Write-Host "[$Status] $Name - $Detail"
+}
+
+Write-Host "`n===== PROJECT AUDIT STARTED =====" -ForegroundColor Cyan
+
+# 1. Required project files and folders
+$RequiredFiles = @(
+    "README.md",
+    "protocol.py",
+    "store.py",
+    "session.py",
+    "server_threaded.py",
+    "server_async.py",
+    "limits.py",
+    "create_load_students.py",
+    "loadgen\loadgen.py",
+    "tests\test_loadgen_reliability.py",
+    "audit_project.ps1"
+)
+$MissingFiles = @($RequiredFiles | Where-Object {
+    -not (Test-Path -LiteralPath (Join-Path $Project $_) -PathType Leaf)
+})
+
+if ($MissingFiles.Count -eq 0) {
+    Add-Result "PASS" "Required project files" "$($RequiredFiles.Count) required files found"
+} else {
+    Add-Result "FAIL" "Required project files" "Missing: $($MissingFiles -join ', ')"
+}
+
+$RequiredFolders = @(
+    "tests",
+    "loadgen",
+    "results",
+    "experiments",
+    "experiments\resource_measurements",
+    "E3_Screenshots",
+    "F10_Screenshots",
+    "F11_Screenshots"
+)
+$MissingFolders = @($RequiredFolders | Where-Object {
+    -not (Test-Path -LiteralPath (Join-Path $Project $_) -PathType Container)
+})
+
+if ($MissingFolders.Count -eq 0) {
+    Add-Result "PASS" "Required project folders" "$($RequiredFolders.Count) required folders found"
+} else {
+    Add-Result "FAIL" "Required project folders" "Missing: $($MissingFolders -join ', ')"
+}
+
+# 2. Parse Python source with AST only; do not import project modules or write bytecode.
+if (Test-Path -LiteralPath $Python -PathType Leaf) {
+    $AstScript = @'
+import ast
+import pathlib
+import sys
+import tokenize
+
+root = pathlib.Path(sys.argv[1])
+excluded = {".venv", "__pycache__", ".pytest_cache", "audit"}
+python_files = sorted(
+    path for path in root.rglob("*.py")
+    if not any(part in excluded for part in path.relative_to(root).parts)
+)
+failures = []
+for path in python_files:
+    try:
+        with tokenize.open(str(path)) as source_file:
+            ast.parse(source_file.read(), filename=str(path))
+    except (SyntaxError, UnicodeError, LookupError, OSError) as error:
+        failures.append((path, error))
+        print("AST_ERROR\t{}\t{}".format(path, error))
+
+print("AST_SUMMARY\tparsed={}\tfailed={}".format(
+    len(python_files) - len(failures), len(failures)
+))
+sys.exit(1 if failures else 0)
+'@
+    $AstOutput = @($AstScript | & $Python -B - $Project 2>&1)
+    $AstExit = $LASTEXITCODE
+    $AstText = ($AstOutput | ForEach-Object { [string]$_ }) -join "; "
+    if ($AstText -match "AST_SUMMARY`tparsed=(\d+)`tfailed=(\d+)") {
+        $ParsedCount = [int]$Matches[1]
+        $SyntaxFailureCount = [int]$Matches[2]
+    } else {
+        $ParsedCount = 0
+        $SyntaxFailureCount = -1
+    }
+
+    if ($AstExit -eq 0 -and $SyntaxFailureCount -eq 0) {
+        Add-Result "PASS" "Python syntax (AST)" "$ParsedCount Python file(s) parsed without execution or .pyc generation"
+    } else {
+        Add-Result "FAIL" "Python syntax (AST)" "Python exit code=$AstExit; parsed=$ParsedCount; failures=$SyntaxFailureCount; $AstText"
+    }
+} else {
+    Add-Result "FAIL" "Python syntax (AST)" "Project virtual-environment Python not found: $Python"
+}
+
+# 3. Run pytest with the project virtual environment and retain its real summary.
+if (Test-Path -LiteralPath $Python -PathType Leaf) {
+    Push-Location $Project
+    try {
+        $TestOutput = @(& $Python -B -m pytest -q .\tests -p no:cacheprovider -rA 2>&1)
+        $TestExit = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+
+    $TestLines = @($TestOutput | ForEach-Object { [string]$_ })
+    $SummaryCandidates = @($TestLines | Where-Object {
+        $_ -match "(?i)(\d+\s+passed|\d+\s+failed|\d+\s+skipped|\d+\s+errors?|\d+\s+xfailed|\d+\s+xpassed|no tests ran)"
+    })
+    if ($SummaryCandidates.Count -gt 0) {
+        $TestSummary = $SummaryCandidates[-1]
+        $PassedCount = 0
+        $FailedCount = 0
+        $SkippedCount = 0
+        $ErrorCount = 0
+        if ($TestSummary -match "(?i)\b(\d+)\s+passed\b") {
+            $PassedCount = [int]$Matches[1]
+        }
+        if ($TestSummary -match "(?i)\b(\d+)\s+failed\b") {
+            $FailedCount = [int]$Matches[1]
+        }
+        if ($TestSummary -match "(?i)\b(\d+)\s+skipped\b") {
+            $SkippedCount = [int]$Matches[1]
+        }
+        if ($TestSummary -match "(?i)\b(\d+)\s+errors?\b") {
+            $ErrorCount = [int]$Matches[1]
+        }
+    } else {
+        $TestSummary = "No pytest summary line was reported"
+        $PassedCount = "not reported"
+        $FailedCount = "not reported"
+        $SkippedCount = "not reported"
+        $ErrorCount = "not reported"
+        $OutputTail = ($TestLines | Select-Object -Last 8) -join "; "
+        if ($OutputTail) {
+            $TestSummary = "$TestSummary; output: $OutputTail"
+        }
+    }
+
+    $TestDetail = "summary='$TestSummary'; passed=$PassedCount; failed=$FailedCount; skipped=$SkippedCount; errors=$ErrorCount; exit code=$TestExit"
+    if ($TestExit -eq 0) {
+        Add-Result "PASS" "Pytest" $TestDetail
+    } else {
+        Add-Result "FAIL" "Pytest" $TestDetail
+    }
+} else {
+    Add-Result "FAIL" "Pytest" "Project virtual-environment Python not found; pytest was not run"
+}
+
+# 4. Capture the actual loadgen --help exit code.
+if (Test-Path -LiteralPath $Python -PathType Leaf) {
+    $HelpOutput = @(& $Python -B (Join-Path $Project "loadgen\loadgen.py") --help 2>&1)
+    $HelpExit = $LASTEXITCODE
+    $HelpFirstLine = ""
+    if ($HelpOutput.Count -gt 0) {
+        $HelpFirstLine = ([string]$HelpOutput[0]).Trim()
+    }
+    if ($HelpExit -eq 0) {
+        Add-Result "PASS" "Loadgen --help" "Actual exit code=$HelpExit; $HelpFirstLine"
+    } else {
+        Add-Result "FAIL" "Loadgen --help" "Actual exit code=$HelpExit; $HelpFirstLine"
+    }
+} else {
+    Add-Result "FAIL" "Loadgen --help" "Project virtual-environment Python not found; command was not run"
+}
+
+# 5. Confirm experiment result files exist without inferring their outcomes.
+$ResultsPath = Join-Path $Project "results"
+if (Test-Path -LiteralPath $ResultsPath -PathType Container) {
+    $ResultFiles = @(Get-ChildItem -LiteralPath $ResultsPath -File -ErrorAction SilentlyContinue)
+    if ($ResultFiles.Count -gt 0) {
+        $ResultNames = @($ResultFiles | ForEach-Object { $_.Name })
+        Add-Result "PASS" "Experiment result files" "$($ResultFiles.Count) file(s) exist: $($ResultNames -join ', ')"
+    } else {
+        Add-Result "FAIL" "Experiment result files" "No files found in $ResultsPath"
+    }
+} else {
+    Add-Result "FAIL" "Experiment result files" "Results folder not found: $ResultsPath"
+}
+
+# 6. Distinguish idle-only resource data from non-idle measurements.
+$ResourceCsv = Join-Path $Project "experiments\resource_measurements\resource_usage.csv"
+if (Test-Path -LiteralPath $ResourceCsv -PathType Leaf) {
+    try {
+        $ResourceRows = @(Import-Csv -LiteralPath $ResourceCsv -ErrorAction Stop)
+        if ($ResourceRows.Count -eq 0) {
+            Add-Result "NOT VERIFIED" "Resource measurements" "CSV exists but contains no data rows"
+        } elseif (-not ($ResourceRows[0].PSObject.Properties.Name -contains "Phase")) {
+            Add-Result "FAIL" "Resource measurements" "CSV is missing the required Phase column"
+        } else {
+            $IdleRows = @($ResourceRows | Where-Object {
+                $_.Phase -match "^\s*idle(?:\s+baseline)?\s*$"
+            })
+            $NonIdleRows = @($ResourceRows | Where-Object {
+                -not [string]::IsNullOrWhiteSpace([string]$_.Phase) -and
+                $_.Phase -notmatch "^\s*idle(?:\s+baseline)?\s*$"
+            })
+            $UnclassifiedRows = @($ResourceRows | Where-Object {
+                [string]::IsNullOrWhiteSpace([string]$_.Phase)
+            })
+            $Phases = @($NonIdleRows | ForEach-Object { $_.Phase } | Sort-Object -Unique)
+
+            if ($NonIdleRows.Count -gt 0) {
+                Add-Result "PASS" "Resource measurements" "Rows=$($ResourceRows.Count); idle=$($IdleRows.Count); non-idle=$($NonIdleRows.Count); non-idle phases: $($Phases -join ', '); unclassified=$($UnclassifiedRows.Count)"
+            } else {
+                Add-Result "NOT VERIFIED" "Resource measurements" "Idle-only data: rows=$($ResourceRows.Count); idle=$($IdleRows.Count); non-idle=0; unclassified=$($UnclassifiedRows.Count)"
+            }
+        }
+    } catch {
+        Add-Result "FAIL" "Resource measurements" "Could not read CSV: $($_.Exception.Message)"
+    }
+} else {
+    Add-Result "NOT VERIFIED" "Resource measurements" "CSV not found: $ResourceCsv"
+}
+
+# 7. Verify ZIP CRCs and inspect entries in memory only; never extract or rewrite.
+$ZipEntries = @()
+$ZipListingAvailable = $false
+if ((Test-Path -LiteralPath $Zip -PathType Leaf) -and (Test-Path -LiteralPath $Python -PathType Leaf)) {
+    $ZipScript = @'
+import sys
+import zipfile
+
+try:
+    with zipfile.ZipFile(sys.argv[1], "r") as archive:
+        bad_entry = archive.testzip()
+        for entry in archive.infolist():
+            print("ENTRY\t{}".format(entry.filename.replace("\\", "/")))
+        if bad_entry is not None:
+            print("ZIP_BAD\t{}".format(bad_entry))
+            sys.exit(1)
+        print("ZIP_INTEGRITY_OK")
+except Exception as error:
+    print("ZIP_ERROR\t{}".format(error))
+    sys.exit(2)
+'@
+    $ZipOutput = @($ZipScript | & $Python -B - $Zip 2>&1)
+    $ZipExit = $LASTEXITCODE
+    $ZipText = @($ZipOutput | ForEach-Object { [string]$_ })
+    $ZipEntries = @($ZipText | Where-Object {
+        $_.StartsWith("ENTRY`t")
+    } | ForEach-Object {
+        $_.Substring(6)
+    })
+    $ZipListingAvailable = ($ZipExit -eq 0) -or ($ZipEntries.Count -gt 0)
+
+    if ($ZipExit -eq 0 -and ($ZipText -contains "ZIP_INTEGRITY_OK")) {
+        Add-Result "PASS" "ZIP integrity" "CRC and decompression checks passed for $($ZipEntries.Count) entries; archive read only"
+    } else {
+        $ZipError = ($ZipText | Where-Object {
+            $_ -match "^(ZIP_BAD|ZIP_ERROR)`t"
+        }) -join "; "
+        Add-Result "FAIL" "ZIP integrity" "Archive check failed with exit code $ZipExit; $ZipError"
+    }
+} elseif (-not (Test-Path -LiteralPath $Zip -PathType Leaf)) {
+    Add-Result "FAIL" "ZIP integrity" "ZIP not found: $Zip"
+} else {
+    Add-Result "FAIL" "ZIP integrity" "Cannot inspect ZIP because project virtual-environment Python is missing"
+}
+
+if ($ZipListingAvailable) {
+    $BadEntryPattern = '(?i)(^|/)\.venv(/|$)|(^|/)__pycache__(/|$)|(^|/)\.pytest_cache(/|$)|\.pyc$|(^|/)exam_server\.db(?:-(?:shm|wal))?$|(^|/)[^/]*(?:_before_[^/]*|backup[^/]*|[^/]*\.bak|[^/]*\.backup|[^/]*\.orig|[^/]*~)$'
+    $BadEntries = @($ZipEntries | Where-Object { $_ -match $BadEntryPattern })
+    if ($BadEntries.Count -eq 0) {
+        Add-Result "PASS" "ZIP exclusions" "No .venv, __pycache__, .pytest_cache, .pyc, exam_server.db variants, or backup entries found"
+    } else {
+        Add-Result "FAIL" "ZIP exclusions" "Unwanted entries: $($BadEntries -join ', ')"
+    }
+} else {
+    Add-Result "NOT VERIFIED" "ZIP exclusions" "ZIP entries were unavailable for inspection"
+}
+
+# Compare source test files with the tests packaged in the ZIP.
+$TestsPath = Join-Path $Project "tests"
+$BackupNamePattern = '(?i)(_before_|backup|\.bak$|\.backup$|\.orig$|~$)'
+if ((Test-Path -LiteralPath $TestsPath -PathType Container) -and $ZipListingAvailable) {
+    $LocalTestFiles = @(Get-ChildItem -LiteralPath $TestsPath -Filter "*.py" -File -Recurse |
+        Where-Object { $_.Name -notmatch $BackupNamePattern })
+    $LocalTestEntries = @($LocalTestFiles | ForEach-Object {
+        $_.FullName.Substring($Project.Length).TrimStart([char[]]@('\', '/')) -replace '\\', '/'
+    })
+    $ZipTestEntries = @($ZipEntries | Where-Object {
+        $_ -match '(?i)^tests/.*\.py$' -and $_ -notmatch $BackupNamePattern
+    })
+    $ZipTestLookup = @{}
+    foreach ($Entry in $ZipTestEntries) {
+        $ZipTestLookup[$Entry] = $true
+    }
+    $LocalTestLookup = @{}
+    foreach ($Entry in $LocalTestEntries) {
+        $LocalTestLookup[$Entry] = $true
+    }
+    $MissingZipTests = @($LocalTestEntries | Where-Object {
+        -not $ZipTestLookup.ContainsKey($_)
+    })
+    $ExtraZipTests = @($ZipTestEntries | Where-Object {
+        -not $LocalTestLookup.ContainsKey($_)
+    })
+
+    if ($MissingZipTests.Count -eq 0) {
+        Add-Result "PASS" "Local tests in ZIP" "All $($LocalTestEntries.Count) local Python test files are present in the ZIP"
+    } else {
+        Add-Result "FAIL" "Local tests in ZIP" "$($MissingZipTests.Count) local Python test file(s) missing from the ZIP: $($MissingZipTests -join ', ')"
+    }
+    if ($ExtraZipTests.Count -gt 0) {
+        Add-Result "NOT VERIFIED" "Extra ZIP tests" "$($ExtraZipTests.Count) ZIP test file(s) are not present locally: $($ExtraZipTests -join ', ')"
+    }
+} else {
+    Add-Result "NOT VERIFIED" "Local tests in ZIP" "Local tests or ZIP entries were unavailable for comparison"
+}
+
+# 8. Check local and packaged screenshot evidence, including the identified latest suite image.
+$ScreenshotDirectories = @(Get-ChildItem -LiteralPath $Project -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '(?i)_Screenshots$' })
+$LocalScreenshots = @()
+foreach ($Directory in $ScreenshotDirectories) {
+    $LocalScreenshots += @(Get-ChildItem -LiteralPath $Directory.FullName -File -Recurse |
+        Where-Object { $_.Extension -match '(?i)^\.(png|jpe?g)$' })
+}
+$ZipScreenshots = @($ZipEntries | Where-Object {
+    $_ -match '(?i)(^|/)[^/]*Screenshots/.*\.(png|jpe?g)$'
+})
+
+if ($LocalScreenshots.Count -gt 0) {
+    Add-Result "PASS" "Local screenshot evidence" "$($LocalScreenshots.Count) screenshot file(s) found"
+} else {
+    Add-Result "FAIL" "Local screenshot evidence" "No screenshot files found in screenshot folders"
+}
+if ($ZipListingAvailable -and $ZipScreenshots.Count -gt 0) {
+    Add-Result "PASS" "ZIP screenshot evidence" "$($ZipScreenshots.Count) screenshot file(s) listed in the ZIP"
+} elseif ($ZipListingAvailable) {
+    Add-Result "FAIL" "ZIP screenshot evidence" "No screenshot files found in the ZIP"
+} else {
+    Add-Result "NOT VERIFIED" "ZIP screenshot evidence" "ZIP entries were unavailable for inspection"
+}
+
+$Latest52LocalPath = Join-Path $Project ($Latest52Screenshot -replace '/', '\')
+if (Test-Path -LiteralPath $Latest52LocalPath -PathType Leaf) {
+    Add-Result "PASS" "Latest 52-passed screenshot (local)" "Found $Latest52Screenshot"
+} else {
+    Add-Result "FAIL" "Latest 52-passed screenshot (local)" "Missing $Latest52Screenshot"
+}
+if ($ZipListingAvailable -and ($ZipEntries -contains $Latest52Screenshot)) {
+    Add-Result "PASS" "Latest 52-passed screenshot (ZIP)" "Found $Latest52Screenshot"
+} elseif ($ZipListingAvailable) {
+    Add-Result "FAIL" "Latest 52-passed screenshot (ZIP)" "Missing $Latest52Screenshot"
+} else {
+    Add-Result "NOT VERIFIED" "Latest 52-passed screenshot (ZIP)" "ZIP entries were unavailable for inspection"
+}
+
+# 9. These experiments are not run or inferred by this audit.
+Add-Result "NOT VERIFIED" "Large-scale capacity" "No verified large-scale capacity result was established; this audit does not start load generators"
+Add-Result "NOT VERIFIED" "Deadline spike" "No verified deadline-spike result was established; this audit does not start load generators"
+Add-Result "NOT VERIFIED" "TIME_WAIT analysis" "No dedicated TIME_WAIT measurement was established"
+Add-Result "NOT VERIFIED" "Five repetitions" "A complete five-repetition experiment matrix was not established"
+Add-Result "NOT VERIFIED" "Full TCP tuning comparison" "A complete TCP tuning comparison was not established"
+
+# 10. Write a fresh, detailed report and accurately total audit statuses.
+$PassCount = @($AuditResults | Where-Object { $_.Status -eq "PASS" }).Count
+$FailCount = @($AuditResults | Where-Object { $_.Status -eq "FAIL" }).Count
+$UnverifiedCount = @($AuditResults | Where-Object { $_.Status -eq "NOT VERIFIED" }).Count
+$Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss zzz"
+$ReportLines = New-Object System.Collections.Generic.List[string]
+[void]$ReportLines.Add("PROJECT AUDIT")
+[void]$ReportLines.Add("Timestamp: $Timestamp")
+[void]$ReportLines.Add("Project path: $Project")
+[void]$ReportLines.Add("ZIP path: $Zip")
+[void]$ReportLines.Add("")
+[void]$ReportLines.Add("===== DETAILED RESULTS =====")
+foreach ($Item in $AuditResults) {
+    [void]$ReportLines.Add("[$($Item.Status)] $($Item.Name) - $($Item.Detail)")
+}
+[void]$ReportLines.Add("")
+[void]$ReportLines.Add("===== AUDIT SUMMARY =====")
+[void]$ReportLines.Add("PASS: $PassCount")
+[void]$ReportLines.Add("FAIL: $FailCount")
+[void]$ReportLines.Add("NOT VERIFIED: $UnverifiedCount")
+$ReportLines | Set-Content -LiteralPath $Report -Encoding UTF8
+
+if ($null -eq $PreviousDontWriteBytecode) {
+    Remove-Item Env:\PYTHONDONTWRITEBYTECODE -ErrorAction SilentlyContinue
+} else {
+    $env:PYTHONDONTWRITEBYTECODE = $PreviousDontWriteBytecode
+}
+
+Write-Host "`n===== AUDIT SUMMARY =====" -ForegroundColor Cyan
+Write-Host "PASS: $PassCount"
+Write-Host "FAIL: $FailCount"
+Write-Host "NOT VERIFIED: $UnverifiedCount"
+Write-Host "Report saved to: $Report" -ForegroundColor Green
