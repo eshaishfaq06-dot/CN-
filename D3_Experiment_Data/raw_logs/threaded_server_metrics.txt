@@ -1,0 +1,16 @@
+THREADED SERVER - FINAL METRICS
+
+Total connections: 55
+Active connections: 0
+Rejected connections: 0
+Total requests: 318
+Successful requests: 318
+Failed requests: 0
+Total errors: 0
+Queue length: 0
+Maximum queue length: 0
+Average request latency: 0.058581 seconds
+Maximum request latency: 0.893990 seconds
+
+Source: ServerMetrics.display() during graceful shutdown.
+Note: Metrics cover the complete server runtime, including all tests.

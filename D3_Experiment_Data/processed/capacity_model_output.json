@@ -1,0 +1,93 @@
+﻿{
+  "configured_limits": {
+    "MAX_CONNECTIONS": 2000,
+    "MAX_IN_FLIGHT_REQUESTS": 500,
+    "ASYNC_MAX_WAITING_REQUESTS": 200,
+    "ASYNC_QUEUE_TIMEOUT_S": 5,
+    "LISTEN_BACKLOG": 128,
+    "READ_TIMEOUT_S": 30,
+    "IDLE_TIMEOUT_S": 120,
+    "CLIENT_REQUEST_RATE_PER_S": 10
+  },
+  "arrival_and_queue_sizing": {
+    "burst_60s_arrival_rate_conn_s": 33.3333,
+    "burst_10s_arrival_rate_conn_s": 200.0,
+    "expected_accept_queue_at_50ms_residence_60s": 1.667,
+    "expected_accept_queue_at_50ms_residence_10s": 10.0,
+    "expected_syn_queue_at_20ms_rtt_10s": 4.0,
+    "configured_listen_backlog": 128
+  },
+  "littles_law": {
+    "steady_state_save_rate_req_s": 66.6667,
+    "steady_state_total_rate_req_s": 133.3333,
+    "steady_state_in_system_at_async_obs_latency": 4.525,
+    "steady_state_in_system_at_threaded_obs_latency": 7.811,
+    "deadline_spike_rate_req_s": 400.0,
+    "deadline_spike_in_system_at_async_obs_latency": 13.575,
+    "deadline_spike_in_system_at_threaded_obs_latency": 23.432,
+    "observed_20_client_async_save_rate_req_s": 4.3339,
+    "observed_20_client_threaded_save_rate_req_s": 4.3111
+  },
+  "server_queue_models": {
+    "observed_threaded_mu_req_s": 17.0704,
+    "observed_async_mu_req_s": 29.4664,
+    "mm1_async_at_20_req_s": {
+      "rho": 0.6787,
+      "stable": true,
+      "mean_response_time_s": 0.105637,
+      "mean_in_system": 2.1127
+    },
+    "mm1_async_at_steady_133_req_s": {
+      "rho": 4.5249,
+      "stable": false,
+      "mean_response_time_s": null,
+      "mean_in_system": null
+    },
+    "mmc_async_c8_at_steady_133_req_s": {
+      "c": 8,
+      "rho": 0.5656,
+      "stable": true,
+      "p_wait": 0.10659,
+      "mean_response_time_s": 0.034978,
+      "mean_in_system": 4.6637
+    },
+    "mmc_async_c16_at_deadline_400_req_s": {
+      "c": 16,
+      "rho": 0.8484,
+      "stable": true,
+      "p_wait": 0.428731,
+      "mean_response_time_s": 0.039936,
+      "mean_in_system": 15.9746
+    },
+    "note": "Single-server M/M/1 saturates once arrival rate exceeds serialized SQLite WAL write/commit capacity (~29.5 req/s at observed 33.9 ms mean or ~17.1 req/s at 58.6 ms mean). M/M/c applies to CPU/thread concurrency (e.g. PBKDF2 logins across cores), but breaks down for SAVE/SUBMIT because SQLite WAL allows only one writer transaction at a time."
+  },
+  "time_wait": {
+    "persistent_connections_2000_rate_conn_s": 0.5556,
+    "persistent_expected_time_wait_60s": 33.33,
+    "per_request_steady_rate_conn_s": 133.33,
+    "per_request_time_wait_60s": 8000.0,
+    "per_request_time_wait_120s": 16000.0,
+    "max_conn_rate_linux_28232_ports_60s": 470.53,
+    "max_conn_rate_windows_16384_ports_120s": 136.53
+  },
+  "syn_loss_setup_delay": {
+    "p_0_00": 0.0,
+    "p_0_02_mobile": 0.020833,
+    "p_0_05": 0.055555,
+    "p_0_10": 0.124929,
+    "schedule_cumulative_s": [
+      0,
+      1,
+      3,
+      7,
+      15,
+      31
+    ]
+  },
+  "dead_peer_detection_s": {
+    "linux_default_so_keepalive_s": 7875,
+    "windows_default_so_keepalive_s": 7210,
+    "server_idle_timeout_s": 120,
+    "server_read_timeout_s": 30
+  }
+}
